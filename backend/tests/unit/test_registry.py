@@ -79,8 +79,67 @@ class TestModelRegistry:
 
         loaded, _ = registry.load_artifact("vol_lstm", "0.1.0")
         assert isinstance(loaded, dict)
+        assert set(loaded.keys()) == {"lstm.weight_ih", "fc.bias"}
+        assert "allow_pickle" not in loaded
         np.testing.assert_array_equal(loaded["lstm.weight_ih"], state["lstm.weight_ih"])
         np.testing.assert_array_equal(loaded["fc.bias"], state["fc.bias"])
+
+    def test_state_dict_npz_rejects_object_non_numeric_and_non_finite_arrays(
+        self, tmp_path: Path
+    ) -> None:
+        """state_dict_npz must reject object, string, and NaN arrays on save and tampered NPZ on load."""
+        registry = ModelRegistry(artifact_dir=tmp_path)
+
+        with pytest.raises(ArtifactIntegrityError, match="object-dtype"):
+            registry.save_artifact(
+                {"evil": np.array([{"a": 1}], dtype=object)},
+                model_id="bad_obj",
+                version="0.1.0",
+                stage="STAGE_3_LSTM",
+                artifact_format="state_dict_npz",
+                data_snapshot_hash="snap",
+                train_start_date="2021-01-01",
+                train_end_date="2025-01-01",
+            )
+
+        with pytest.raises(ArtifactIntegrityError, match="non-numeric"):
+            registry.save_artifact(
+                {"names": np.array(["a", "b"], dtype=np.str_)},
+                model_id="bad_str",
+                version="0.1.0",
+                stage="STAGE_3_LSTM",
+                artifact_format="state_dict_npz",
+                data_snapshot_hash="snap",
+                train_start_date="2021-01-01",
+                train_end_date="2025-01-01",
+            )
+
+        with pytest.raises(ArtifactIntegrityError, match="non-finite"):
+            registry.save_artifact(
+                {"w": np.array([1.0, float("nan")], dtype=np.float32)},
+                model_id="bad_nan",
+                version="0.1.0",
+                stage="STAGE_3_LSTM",
+                artifact_format="state_dict_npz",
+                data_snapshot_hash="snap",
+                train_start_date="2021-01-01",
+                train_end_date="2025-01-01",
+            )
+
+        # Corrupt valid NPZ archive -> must fail SHA-256 verification on load
+        manifest = registry.save_artifact(
+            {"w": np.ones((2, 2), dtype=np.float32)},
+            model_id="valid_npz",
+            version="0.1.0",
+            stage="STAGE_3_LSTM",
+            artifact_format="state_dict_npz",
+            data_snapshot_hash="snap",
+            train_start_date="2021-01-01",
+            train_end_date="2025-01-01",
+        )
+        np.savez(tmp_path / manifest.artifact_filename, w=np.zeros((2, 2), dtype=np.float32))
+        with pytest.raises(ArtifactIntegrityError, match="SHA-256 mismatch"):
+            registry.load_artifact("valid_npz", "0.1.0")
 
     def test_corrupted_artifact_and_tampered_manifest_rejected(
         self, tmp_path: Path

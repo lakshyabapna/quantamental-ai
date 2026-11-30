@@ -60,7 +60,7 @@ class ModelManifest:
 def _collect_dependency_versions() -> Dict[str, str]:
     """Capture runtime Python and core library versions without importing optional ML libs."""
     versions: Dict[str, str] = {"python": platform.python_version()}
-    for pkg in ("numpy", "pandas", "scipy", "scikit-learn", "joblib", "pydantic", "xgboost", "shap"):
+    for pkg in ("numpy", "pandas", "scipy", "scikit-learn", "joblib", "pydantic", "xgboost", "shap", "torch"):
         try:
             versions[pkg] = importlib.metadata.version(pkg)
         except importlib.metadata.PackageNotFoundError:
@@ -152,14 +152,33 @@ class ModelRegistry:
             manifest_json = json.dumps(artifact, sort_keys=True, indent=2)
             artifact_path.write_text(manifest_json, encoding="utf-8")
         elif artifact_format == "state_dict_npz":
-            if not isinstance(artifact, dict):
+            if not isinstance(artifact, dict) or not artifact:
                 raise ArtifactIntegrityError(
-                    "state_dict_npz artifact_format requires a Dict[str, np.ndarray] mapping."
+                    "state_dict_npz artifact_format requires a non-empty Dict[str, np.ndarray] mapping."
                 )
             arrays: Dict[str, np.ndarray] = {}
             for key, val in artifact.items():
-                arrays[str(key)] = np.asarray(val)
-            np.savez(artifact_path, allow_pickle=False, **arrays)
+                if not isinstance(key, str) or not key or key == "allow_pickle":
+                    raise ArtifactIntegrityError(
+                        f"state_dict_npz array key must be a valid non-empty string, got {key!r}."
+                    )
+                arr = np.asarray(val)
+                if arr.dtype == object or arr.dtype.hasobject:
+                    raise ArtifactIntegrityError(
+                        f"state_dict_npz rejects object-dtype array for key {key!r}."
+                    )
+                if arr.dtype.kind not in ("f", "i", "u", "b"):
+                    raise ArtifactIntegrityError(
+                        f"state_dict_npz rejects unsupported non-numeric dtype "
+                        f"{arr.dtype!r} for key {key!r}."
+                    )
+                if arr.dtype.kind == "f" and not np.all(np.isfinite(arr)):
+                    raise ArtifactIntegrityError(
+                        f"state_dict_npz rejects non-finite values in array {key!r}."
+                    )
+                arrays[key] = arr
+            # NumPy 2.x type stub erroneously declares allow_pickle: bool on savez
+            np.savez(artifact_path, **arrays)  # type: ignore[arg-type]
 
         artifact_sha256 = _sha256_file(artifact_path)
         created_at = datetime.now(timezone.utc).isoformat()
@@ -274,4 +293,17 @@ class ModelRegistry:
             raise ArtifactIntegrityError(
                 f"Failed to load NPZ state dict {manifest.artifact_filename!r}."
             ) from exc
+        if not state_dict:
+            raise ArtifactIntegrityError(
+                f"NPZ state dict {manifest.artifact_filename!r} is empty."
+            )
+        for key, arr in state_dict.items():
+            if arr.dtype == object or arr.dtype.hasobject or arr.dtype.kind not in ("f", "i", "u", "b"):
+                raise ArtifactIntegrityError(
+                    f"NPZ state dict {manifest.artifact_filename!r} contains invalid dtype {arr.dtype!r} for key {key!r}."
+                )
+            if arr.dtype.kind == "f" and not np.all(np.isfinite(arr)):
+                raise ArtifactIntegrityError(
+                    f"NPZ state dict {manifest.artifact_filename!r} contains non-finite values for key {key!r}."
+                )
         return state_dict, manifest

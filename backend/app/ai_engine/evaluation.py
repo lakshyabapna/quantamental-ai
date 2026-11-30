@@ -19,7 +19,7 @@ Key design properties:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple, Union, runtime_checkable
 
 import numpy as np
 import pandas as pd
@@ -42,6 +42,19 @@ from app.ai_engine.tree_models import (
     XGBoostVolatilityRegressor,
 )
 from app.core.exceptions import AIEngineException, InsufficientDataError
+
+
+@runtime_checkable
+class SequenceContextPredictor(Protocol):
+    """Protocol for sequence models requiring causal feature-only context prior to test_indices."""
+
+    def fit(self, X_train: pd.DataFrame, y_train: pd.Series) -> Any:
+        """Fit on training data."""
+
+    def predict_with_context(
+        self, X_context: pd.DataFrame, test_indices: Sequence[int]
+    ) -> np.ndarray:
+        """Predict for ``test_indices`` using causal feature-only ``X_context``."""
 
 
 def _make_default_baselines() -> List[BaselinePredictor]:
@@ -178,7 +191,13 @@ def evaluate_baselines(
         scaled = scale_fold_features(X, y, fold)
 
         for model in baselines:
-            if isinstance(model, _feature_extractors):
+            if isinstance(model, SequenceContextPredictor):
+                model.fit(X_train_raw, y_train_raw)
+                # Supply feature-only causal history up to the end of the test fold;
+                # never supply test or purge-period target values.
+                X_context = X.iloc[: test_idx[-1] + 1]
+                raw_preds = model.predict_with_context(X_context, test_idx)
+            elif isinstance(model, _feature_extractors):
                 model.fit(X_train_raw, y_train_raw)
                 raw_preds = model.predict(X_test_raw)
             elif isinstance(model, _regression_models):
@@ -648,6 +667,251 @@ def evaluate_stage2_gate(
         qlike_guardrail_passed=qlike_guardrail_passed,
         xgb_pooled_r2=float(xgb_row["pooled_r2"]),
         xgb_floored_pct=float(xgb_row["floored_pct"]),
+        fold_win_rate=float(wins / n_folds),
+        n_folds=n_folds,
+        gate_passed=gate_passed,
+    )
+
+
+STAGE3_COMPARATOR_NAMES: Tuple[str, ...] = (
+    *STAGE1_BASELINE_NAMES,
+    "xgboost_fixed",
+    "xgboost_tuned",
+)
+
+
+@dataclass(frozen=True)
+class Gate33Report:
+    """Gate 3.3 comparison summary between Stage 3 LSTM and Stages 3.1 + 3.2."""
+
+    lstm_model_name: str
+    best_comparator_name: str
+    comparator_names: Tuple[str, ...]
+    lstm_pooled_rmse: float
+    best_comparator_pooled_rmse: float
+    rmse_improvement_pct: float
+    primary_rmse_improved: bool
+    lstm_pooled_mae: float
+    best_comparator_pooled_mae: float
+    mae_deterioration_pct: float
+    mae_guardrail_passed: bool
+    lstm_pooled_qlike: float
+    best_comparator_pooled_qlike: float
+    qlike_deterioration: float
+    qlike_guardrail_passed: bool
+    lstm_pooled_r2: float
+    lstm_floored_pct: float
+    fold_win_rate: float
+    n_folds: int
+    gate_passed: bool
+
+
+def evaluate_stage3_gate(
+    fold_results: Dict[str, List[BaselineMetrics]],
+    summary_df: pd.DataFrame,
+    *,
+    lstm_model_name: str = "lstm_vol",
+    comparator_names: Optional[Sequence[str]] = None,
+    max_mae_deterioration_pct: float = DEFAULT_GATE32_MAX_MAE_DETERIORATION_PCT,
+    max_qlike_deterioration: float = DEFAULT_GATE32_MAX_QLIKE_DETERIORATION,
+) -> Gate33Report:
+    """Evaluate Gate 3.3 comparing LSTM against all Stage 3.1 baselines and Stage 3.2 XGBoost."""
+    if (
+        isinstance(max_mae_deterioration_pct, bool)
+        or not np.isfinite(float(max_mae_deterioration_pct))
+        or float(max_mae_deterioration_pct) < 0.0
+    ):
+        raise AIEngineException("max_mae_deterioration_pct must be finite and >= 0.")
+    if (
+        isinstance(max_qlike_deterioration, bool)
+        or not np.isfinite(float(max_qlike_deterioration))
+        or float(max_qlike_deterioration) < 0.0
+    ):
+        raise AIEngineException("max_qlike_deterioration must be finite and >= 0.")
+
+    resolved_comparators = (
+        STAGE3_COMPARATOR_NAMES if comparator_names is None else tuple(comparator_names)
+    )
+    if not resolved_comparators or len(set(resolved_comparators)) != len(resolved_comparators):
+        raise AIEngineException(
+            "evaluate_stage3_gate: comparator_names must be non-empty and unique."
+        )
+    if lstm_model_name in resolved_comparators:
+        raise AIEngineException(
+            f"evaluate_stage3_gate: '{lstm_model_name}' cannot be included in comparator_names."
+        )
+
+    missing_cols = [c for c in _GATE32_REQUIRED_SUMMARY_COLS if c not in summary_df.columns]
+    if missing_cols:
+        raise AIEngineException(
+            f"evaluate_stage3_gate: summary_df missing required columns: {missing_cols}."
+        )
+    if summary_df["model_name"].duplicated().any():
+        raise AIEngineException(
+            "evaluate_stage3_gate: summary_df contains duplicate model_name rows."
+        )
+
+    required_models = (lstm_model_name, *resolved_comparators)
+    for m_name in required_models:
+        if m_name not in fold_results:
+            raise AIEngineException(
+                f"evaluate_stage3_gate: required model '{m_name}' missing from fold_results."
+            )
+        matching_rows = summary_df[summary_df["model_name"] == m_name]
+        if len(matching_rows) != 1:
+            raise AIEngineException(
+                f"evaluate_stage3_gate: expected exactly 1 summary_df row for '{m_name}', "
+                f"found {len(matching_rows)}."
+            )
+        row_m = matching_rows.iloc[0]
+        for metric_col in ("pooled_rmse", "pooled_mae"):
+            val_m = float(row_m[metric_col])
+            if not np.isfinite(val_m) or val_m < 0.0:
+                raise AIEngineException(
+                    f"evaluate_stage3_gate: '{m_name}' has invalid {metric_col}={val_m!r}."
+                )
+
+    lstm_folds = fold_results[lstm_model_name]
+    if not lstm_folds:
+        raise AIEngineException(f"evaluate_stage3_gate: '{lstm_model_name}' has no folds.")
+
+    for m_name in required_models:
+        for f in fold_results[m_name]:
+            if (
+                f.n_samples < 1
+                or len(f.oos_dates) != f.n_samples
+                or len(f.oos_y_true) != f.n_samples
+                or len(f.oos_y_pred_processed) != f.n_samples
+            ):
+                raise AIEngineException(
+                    f"evaluate_stage3_gate: model '{m_name}' fold {f.fold_id} has incomplete OOS metadata."
+                )
+            if not np.all(np.isfinite(np.asarray(f.oos_y_true, dtype=np.float64))):
+                raise AIEngineException(
+                    f"evaluate_stage3_gate: model '{m_name}' fold {f.fold_id} has non-finite oos_y_true."
+                )
+            if not np.all(np.isfinite(np.asarray(f.oos_y_pred_processed, dtype=np.float64))):
+                raise AIEngineException(
+                    f"evaluate_stage3_gate: model '{m_name}' fold {f.fold_id} has non-finite oos_y_pred_processed."
+                )
+
+    for c_name in resolved_comparators:
+        c_folds = fold_results[c_name]
+        if len(c_folds) != len(lstm_folds):
+            raise AIEngineException(
+                f"evaluate_stage3_gate: comparator '{c_name}' fold count does not match '{lstm_model_name}'."
+            )
+        for lf, cf in zip(lstm_folds, c_folds):
+            if (
+                cf.fold_id != lf.fold_id
+                or cf.n_samples != lf.n_samples
+                or cf.horizon_days != lf.horizon_days
+                or cf.oos_dates != lf.oos_dates
+                or not np.allclose(
+                    np.asarray(cf.oos_y_true, dtype=np.float64),
+                    np.asarray(lf.oos_y_true, dtype=np.float64),
+                    rtol=_GATE32_TARGET_RTOL,
+                    atol=_GATE32_TARGET_ATOL,
+                )
+            ):
+                raise AIEngineException(
+                    f"evaluate_stage3_gate: comparator '{c_name}' fold {cf.fold_id} OOS identity mismatch."
+                )
+
+    for m_name in required_models:
+        folds_m = fold_results[m_name]
+        y_all_m = np.concatenate([np.asarray(f.oos_y_true, dtype=np.float64) for f in folds_m])
+        proc_all_m = np.concatenate(
+            [np.asarray(f.oos_y_pred_processed, dtype=np.float64) for f in folds_m]
+        )
+        total_samples_m = sum(f.n_samples for f in folds_m)
+        total_floored_m = sum(f.n_floored for f in folds_m)
+        expected_metrics = {
+            "pooled_rmse": rmse(y_all_m, proc_all_m),
+            "pooled_mae": mae(y_all_m, proc_all_m),
+            "pooled_r2": _safe_r2(y_all_m, proc_all_m),
+            "pooled_qlike": _safe_qlike(y_all_m, proc_all_m),
+            "floored_pct": float(100.0 * total_floored_m / total_samples_m)
+            if total_samples_m > 0
+            else 0.0,
+        }
+        row_m = summary_df[summary_df["model_name"] == m_name].iloc[0]
+        for metric_col, expected_val in expected_metrics.items():
+            summary_val = float(row_m[metric_col])
+            if np.isnan(expected_val) and np.isnan(summary_val):
+                continue
+            if not (
+                np.isfinite(expected_val)
+                and np.isfinite(summary_val)
+                and np.isclose(summary_val, expected_val, rtol=1e-9, atol=1e-9)
+            ):
+                raise AIEngineException(
+                    f"evaluate_stage3_gate: summary_df {metric_col}={summary_val!r} for '{m_name}' "
+                    f"is inconsistent with fold_results ({expected_val!r})."
+                )
+
+    comp_df = summary_df[summary_df["model_name"].isin(resolved_comparators)]
+    best_comp_row = comp_df.sort_values("pooled_rmse", ascending=True).iloc[0]
+    lstm_row = summary_df[summary_df["model_name"] == lstm_model_name].iloc[0]
+
+    best_comp_name = str(best_comp_row["model_name"])
+    best_comp_rmse = float(best_comp_row["pooled_rmse"])
+    lstm_rmse = float(lstm_row["pooled_rmse"])
+    improvement_pct = (
+        100.0 * (best_comp_rmse - lstm_rmse) / best_comp_rmse
+        if best_comp_rmse > 0.0
+        else 0.0
+    )
+    primary_rmse_improved = bool(lstm_rmse < best_comp_rmse)
+
+    best_comp_mae = float(best_comp_row["pooled_mae"])
+    lstm_mae = float(lstm_row["pooled_mae"])
+    mae_det_pct = (
+        100.0 * (lstm_mae - best_comp_mae) / best_comp_mae
+        if best_comp_mae > 0.0
+        else (0.0 if lstm_mae == 0.0 else float("inf"))
+    )
+    mae_guardrail_passed = bool(
+        np.isfinite(lstm_mae) and mae_det_pct <= float(max_mae_deterioration_pct)
+    )
+
+    best_comp_qlike = float(best_comp_row["pooled_qlike"])
+    lstm_qlike = float(lstm_row["pooled_qlike"])
+    qlike_det = lstm_qlike - best_comp_qlike
+    qlike_guardrail_passed = bool(
+        np.isfinite(lstm_qlike)
+        and np.isfinite(best_comp_qlike)
+        and qlike_det <= float(max_qlike_deterioration)
+    )
+
+    n_folds = len(lstm_folds)
+    wins = sum(
+        1
+        for idx in range(n_folds)
+        if lstm_folds[idx].rmse < min(fold_results[c][idx].rmse for c in resolved_comparators)
+    )
+    gate_passed = bool(
+        primary_rmse_improved and mae_guardrail_passed and qlike_guardrail_passed
+    )
+
+    return Gate33Report(
+        lstm_model_name=lstm_model_name,
+        best_comparator_name=best_comp_name,
+        comparator_names=resolved_comparators,
+        lstm_pooled_rmse=lstm_rmse,
+        best_comparator_pooled_rmse=best_comp_rmse,
+        rmse_improvement_pct=float(improvement_pct),
+        primary_rmse_improved=primary_rmse_improved,
+        lstm_pooled_mae=lstm_mae,
+        best_comparator_pooled_mae=best_comp_mae,
+        mae_deterioration_pct=float(mae_det_pct),
+        mae_guardrail_passed=mae_guardrail_passed,
+        lstm_pooled_qlike=lstm_qlike,
+        best_comparator_pooled_qlike=best_comp_qlike,
+        qlike_deterioration=float(qlike_det),
+        qlike_guardrail_passed=qlike_guardrail_passed,
+        lstm_pooled_r2=float(lstm_row["pooled_r2"]),
+        lstm_floored_pct=float(lstm_row["floored_pct"]),
         fold_win_rate=float(wins / n_folds),
         n_folds=n_folds,
         gate_passed=gate_passed,

@@ -15,6 +15,10 @@ Step 3.2 XGBoost Volatility Forecasting + TreeSHAP Explainability:
     - ``tree_models``: XGBoostVolatilityRegressor (fixed), TunedXGBoostVolatilityRegressor
       (nested purged chronological tuning), and XGBoostHyperparameters.
     - ``explainability``: TreeSHAP global and local explanations with additivity checks.
+
+Step 3.3 PyTorch LSTM Volatility Forecasting:
+    - ``deep_models.lstm``: LSTMVolatilityForecaster (Option B early stopping + full outer refit),
+      LSTMConfig, LSTMTrainingHistory, VolatilityLSTMNet.
 """
 
 from app.ai_engine.baselines import (
@@ -28,14 +32,24 @@ from app.ai_engine.baselines import (
     RollingVolBaseline,
     apply_volatility_floor,
 )
+from app.ai_engine.deep_models import (
+    LSTMConfig,
+    LSTMTrainingHistory,
+    LSTMVolatilityForecaster,
+    VolatilityLSTMNet,
+)
 from app.ai_engine.evaluation import (
     DEFAULT_GATE32_MAX_MAE_DETERIORATION_PCT,
     DEFAULT_GATE32_MAX_QLIKE_DETERIORATION,
     STAGE1_BASELINE_NAMES,
+    STAGE3_COMPARATOR_NAMES,
     Gate32Report,
+    Gate33Report,
+    SequenceContextPredictor,
     aggregate_metrics,
     evaluate_baselines,
     evaluate_stage2_gate,
+    evaluate_stage3_gate,
 )
 from app.ai_engine.explainability import (
     GlobalShapSummary,
@@ -90,7 +104,11 @@ __all__ = [
     "FeatureDataset",
     "ForecastFloorPolicy",
     "Gate32Report",
+    "Gate33Report",
     "GlobalShapSummary",
+    "LSTMConfig",
+    "LSTMTrainingHistory",
+    "LSTMVolatilityForecaster",
     "LocalShapExplanation",
     "ModelManifest",
     "ModelRegistry",
@@ -99,10 +117,13 @@ __all__ = [
     "RidgeBaseline",
     "RollingMeanBaseline",
     "RollingVolBaseline",
-    "ScaledFoldData",
     "STAGE1_BASELINE_NAMES",
+    "STAGE3_COMPARATOR_NAMES",
+    "ScaledFoldData",
+    "SequenceContextPredictor",
     "SplitMode",
     "TunedXGBoostVolatilityRegressor",
+    "VolatilityLSTMNet",
     "WalkForwardSplit",
     "WalkForwardSplitter",
     "XGBoostHyperparameters",
@@ -113,6 +134,7 @@ __all__ = [
     "compute_global_shap",
     "evaluate_baselines",
     "evaluate_stage2_gate",
+    "evaluate_stage3_gate",
     "explain_single_prediction",
     "mae",
     "qlike",
