@@ -19,6 +19,11 @@ Step 3.2 XGBoost Volatility Forecasting + TreeSHAP Explainability:
 Step 3.3 PyTorch LSTM Volatility Forecasting:
     - ``deep_models.lstm``: LSTMVolatilityForecaster (Option B early stopping + full outer refit),
       LSTMConfig, LSTMTrainingHistory, VolatilityLSTMNet.
+
+Step 3.4 Gaussian HMM Market Regime Detection:
+    - ``regime_detection``: GaussianHMMRegimeDetector (strictly causal forward filtering),
+      HMMConfig, HMMTrainingSummary, FilteredRegimeResult, HMMImpliedVolatilityForecaster,
+      evaluate_regime_walk_forward.
 """
 
 from app.ai_engine.baselines import (
@@ -71,6 +76,19 @@ from app.ai_engine.metrics import (
     r_squared,
     rmse,
 )
+from app.ai_engine.regime_detection import (
+    DEFAULT_HMM_OBSERVATION_FEATURES,
+    ConvergenceStatus,
+    CovarianceType,
+    FilteredRegimeResult,
+    GaussianHMMRegimeDetector,
+    HMMConfig,
+    HMMImpliedVolatilityForecaster,
+    HMMTrainingSummary,
+    RegimeEvaluationReport,
+    RegimeFoldDiagnostics,
+    evaluate_regime_walk_forward,
+)
 from app.ai_engine.registry import (
     ArtifactFormat,
     ModelManifest,
@@ -96,16 +114,24 @@ __all__ = [
     "BaselinePredictor",
     "DEFAULT_GATE32_MAX_MAE_DETERIORATION_PCT",
     "DEFAULT_GATE32_MAX_QLIKE_DETERIORATION",
+    "DEFAULT_HMM_OBSERVATION_FEATURES",
     "DEFAULT_HORIZON_DAYS",
     "DEFAULT_MIN_ANNUALIZED_VOL",
     "DEFAULT_RETURN_LAGS",
     "DEFAULT_ROLLING_WINDOWS",
     "DEFAULT_XGBOOST_PARAM_GRID",
+    "ConvergenceStatus",
+    "CovarianceType",
     "FeatureDataset",
+    "FilteredRegimeResult",
     "ForecastFloorPolicy",
     "Gate32Report",
     "Gate33Report",
+    "GaussianHMMRegimeDetector",
     "GlobalShapSummary",
+    "HMMConfig",
+    "HMMImpliedVolatilityForecaster",
+    "HMMTrainingSummary",
     "LSTMConfig",
     "LSTMTrainingHistory",
     "LSTMVolatilityForecaster",
@@ -114,6 +140,8 @@ __all__ = [
     "ModelRegistry",
     "OLSBaseline",
     "PostProcessedForecast",
+    "RegimeEvaluationReport",
+    "RegimeFoldDiagnostics",
     "RidgeBaseline",
     "RollingMeanBaseline",
     "RollingVolBaseline",
@@ -133,6 +161,7 @@ __all__ = [
     "build_volatility_features",
     "compute_global_shap",
     "evaluate_baselines",
+    "evaluate_regime_walk_forward",
     "evaluate_stage2_gate",
     "evaluate_stage3_gate",
     "explain_single_prediction",
