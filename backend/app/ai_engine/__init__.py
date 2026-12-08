@@ -24,6 +24,10 @@ Step 3.4 Gaussian HMM Market Regime Detection:
     - ``regime_detection``: GaussianHMMRegimeDetector (strictly causal forward filtering),
       HMMConfig, HMMTrainingSummary, FilteredRegimeResult, HMMImpliedVolatilityForecaster,
       evaluate_regime_walk_forward.
+
+Step 3.5 Risk Signals Integration:
+    - ``risk_signals``: Bounded RiskSignalAdapter, ScaledBaselineAdapter, immutable
+      RiskSignalBundle & advisory PortfolioWithRiskSignals (Phase 2 isolated).
 """
 
 from app.ai_engine.baselines import (
@@ -94,6 +98,23 @@ from app.ai_engine.registry import (
     ModelManifest,
     ModelRegistry,
 )
+from app.ai_engine.risk_signals import (
+    AggregationPolicy,
+    ModelStage,
+    PortfolioWithRiskSignals,
+    RegimeModelSpec,
+    RegimeStateSignal,
+    RiskSignalAdapter,
+    RiskSignalBundle,
+    RiskSignalConfig,
+    RiskSignalProvenance,
+    ScaledBaselineAdapter,
+    SlotStatus,
+    VolatilityConsensusDiagnostic,
+    VolatilityForecastSignal,
+    VolatilityModelSpec,
+    attach_advisory_risk_signals,
+)
 from app.ai_engine.splitters import (
     ScaledFoldData,
     SplitMode,
@@ -109,6 +130,7 @@ from app.ai_engine.tree_models import (
 )
 
 __all__ = [
+    "AggregationPolicy",
     "ArtifactFormat",
     "BaselineMetrics",
     "BaselinePredictor",
@@ -138,26 +160,40 @@ __all__ = [
     "LocalShapExplanation",
     "ModelManifest",
     "ModelRegistry",
+    "ModelStage",
     "OLSBaseline",
+    "PortfolioWithRiskSignals",
     "PostProcessedForecast",
     "RegimeEvaluationReport",
     "RegimeFoldDiagnostics",
+    "RegimeModelSpec",
+    "RegimeStateSignal",
     "RidgeBaseline",
+    "RiskSignalAdapter",
+    "RiskSignalBundle",
+    "RiskSignalConfig",
+    "RiskSignalProvenance",
     "RollingMeanBaseline",
     "RollingVolBaseline",
     "STAGE1_BASELINE_NAMES",
     "STAGE3_COMPARATOR_NAMES",
+    "ScaledBaselineAdapter",
     "ScaledFoldData",
     "SequenceContextPredictor",
+    "SlotStatus",
     "SplitMode",
     "TunedXGBoostVolatilityRegressor",
+    "VolatilityConsensusDiagnostic",
+    "VolatilityForecastSignal",
     "VolatilityLSTMNet",
+    "VolatilityModelSpec",
     "WalkForwardSplit",
     "WalkForwardSplitter",
     "XGBoostHyperparameters",
     "XGBoostVolatilityRegressor",
     "aggregate_metrics",
     "apply_volatility_floor",
+    "attach_advisory_risk_signals",
     "build_volatility_features",
     "compute_global_shap",
     "evaluate_baselines",
